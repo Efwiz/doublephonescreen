@@ -1,6 +1,6 @@
 # DoublePhoneScreen
 
-Turn two Android phones into one tall desktop-style browser surface. One phone hosts a full-height WebView; the second displays the other half over a local TCP connection.
+Turn two Android phones into one tall desktop-style browser surface. One phone hosts a single full-height WebView; the second displays the other half over a local TCP connection.
 
 ## Requirements
 
@@ -50,10 +50,19 @@ The app listens on TCP port **8888**. Both devices must be able to communicate o
 
 1. On the server, select whether the client phone is **СНИЗУ** (default) or **СВЕРХУ**.
 2. Start the server role, then connect from the client.
-3. The server opens a tall WebView whose logical height is twice the server display height. The server shows one half and streams the other half as JPEG frames (up to 25 FPS, scaled to a maximum width of 1280 px).
-4. Use the small floating browser button on the server to open the address/navigation controls.
+3. The server opens one WebView whose logical height is twice the server display height. Both halves are slices of this same WebView and therefore share one browser scroll position.
+4. Touch scrolling from the client is forwarded as one ordered gesture stream. The client queues input events in order, and the server preserves the original touch down-time so Chromium sees a continuous swipe.
+5. The server captures the remote half as JPEG frames (up to 25 FPS, scaled to a maximum width of 1280 px).
+6. Use the small floating browser button on the server to open the address/navigation controls.
 
-The client screen is stretched to fill its display so the two landscape phones can be aligned physically. Touches on the client are forwarded to the corresponding location in the server WebView. A mouse connected to the server can move across the virtual boundary; the pointer is mirrored on the client while it is over the remote half. Keyboard events from the client are forwarded as well.
+### Mouse
+
+- Move the mouse to the seam between the two phones. The app requests Android pointer capture when the pointer reaches the edge that leads to the client screen.
+- While captured, the server tracks relative mouse movement across the virtual two-screen canvas. A custom pointer remains visible on the server half and is mirrored on the client half.
+- Left/right/middle button presses and the scroll wheel are forwarded to the same WebView. Ctrl + wheel keeps its modifier state.
+- Press **Esc** to release pointer capture and return to the normal Android mouse pointer.
+
+Both halves always display the same WebView document; the app does not create two browser tabs or two independently scrolling pages.
 
 ## Important limitations
 
@@ -63,6 +72,10 @@ The client screen is stretched to fill its display so the two landscape phones c
 - Android does not guarantee that a USB-tethered phone pair will share a routable subnet. Wi-Fi/hotspot is the fallback.
 - Mouse pointer capture is supported on Android 8.0+ but behavior depends on the connected mouse and firmware. The app forwards common pointer, wheel, touch, and key events; it is not a complete replacement for a PC browser input stack.
 - The JPEG stream is unencrypted and intended for a trusted local network. Do not expose TCP port 8888 to the internet or an untrusted network.
+
+## Updating
+
+Install the APK from the **same Actions run on both phones**. The client and server use the same TCP input protocol and must run the same app version. If Android refuses an update because the debug signing key changed between workflow runs, uninstall the previous debug build first, then install the new APK on both devices.
 
 ## Project structure
 

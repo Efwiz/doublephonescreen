@@ -1,7 +1,6 @@
 package com.efwiz.doublephonescreen
 
 import android.graphics.Color
-import android.graphics.Bitmap
 import android.os.Bundle
 import android.view.Gravity
 import android.view.InputDevice
@@ -172,24 +171,14 @@ class ClientActivity : AppCompatActivity() {
         val root = android.widget.FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         val view = StreamView(this)
         streamView = view
+
+        // Enqueue directly from the UI callback. TcpDisplayClient has one writer
+        // coroutine, so touch DOWN/MOVE/UP order can never be swapped by launches.
         view.onTouch = { action, x, y, meta ->
-            lifecycleScope.launch { displayClient?.sendTouch(action, x, y, meta) }
+            displayClient?.sendTouch(action, x, y, meta)
         }
-        view.onPointer = { event ->
-            val x = if (view.width > 0) event.x / view.width else 0f
-            val y = if (view.height > 0) event.y / view.height else 0f
-            lifecycleScope.launch {
-                displayClient?.sendPointer(
-                    event.action,
-                    x,
-                    y,
-                    event.buttonState,
-                    event.metaState,
-                    event.getAxisValue(MotionEvent.AXIS_HSCROLL),
-                    event.getAxisValue(MotionEvent.AXIS_VSCROLL)
-                )
-            }
-        }
+        view.onPointer = { event -> forwardPointer(event, view) }
+
         root.addView(view, android.widget.FrameLayout.LayoutParams(
             android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
             android.widget.FrameLayout.LayoutParams.MATCH_PARENT
@@ -219,11 +208,27 @@ class ClientActivity : AppCompatActivity() {
         setContentView(root)
     }
 
+    private fun forwardPointer(event: MotionEvent, view: StreamView) {
+        val x = if (view.width > 0) event.x / view.width else 0f
+        val y = if (view.height > 0) event.y / view.height else 0f
+        displayClient?.sendPointer(
+            action = event.actionMasked,
+            x = x,
+            y = y,
+            buttonState = event.buttonState,
+            metaState = event.metaState,
+            actionButton = if (
+                event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS ||
+                event.actionMasked == MotionEvent.ACTION_BUTTON_RELEASE
+            ) event.actionButton else 0,
+            horizontalScroll = event.getAxisValue(MotionEvent.AXIS_HSCROLL),
+            verticalScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+        )
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (isStreaming) {
-            lifecycleScope.launch {
-                displayClient?.sendKey(event.keyCode, event.action, event.metaState, event.repeatCount)
-            }
+            displayClient?.sendKey(event.keyCode, event.action, event.metaState, event.repeatCount)
             return true
         }
         return super.dispatchKeyEvent(event)
@@ -231,21 +236,7 @@ class ClientActivity : AppCompatActivity() {
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         if (isStreaming && event.source and InputDevice.SOURCE_MOUSE == InputDevice.SOURCE_MOUSE) {
-            streamView?.let { view ->
-                val x = if (view.width > 0) event.x / view.width else 0f
-                val y = if (view.height > 0) event.y / view.height else 0f
-                lifecycleScope.launch {
-                    displayClient?.sendPointer(
-                        event.action,
-                        x,
-                        y,
-                        event.buttonState,
-                        event.metaState,
-                        event.getAxisValue(MotionEvent.AXIS_HSCROLL),
-                        event.getAxisValue(MotionEvent.AXIS_VSCROLL)
-                    )
-                }
-            }
+            streamView?.let { forwardPointer(event, it) }
             return true
         }
         return super.dispatchGenericMotionEvent(event)

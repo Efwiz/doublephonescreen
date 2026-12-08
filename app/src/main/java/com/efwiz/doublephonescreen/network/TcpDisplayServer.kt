@@ -3,7 +3,6 @@ package com.efwiz.doublephonescreen.network
 import android.graphics.Bitmap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
@@ -36,9 +35,10 @@ class TcpDisplayServer(
     fun start() {
         scope.launch {
             try {
-                ServerSocket(FrameProtocol.PORT).use { listener ->
-                    serverSocket = listener
+                ServerSocket().use { listener ->
                     listener.reuseAddress = true
+                    listener.bind(java.net.InetSocketAddress(FrameProtocol.PORT))
+                    serverSocket = listener
                     while (isActive) {
                         val socket = listener.accept()
                         socket.tcpNoDelay = true
@@ -134,9 +134,10 @@ class TcpDisplayServer(
                     val y = input.readFloat()
                     val buttons = input.readInt()
                     val meta = input.readInt()
+                    val actionButton = input.readInt()
                     val horizontal = input.readFloat()
                     val vertical = input.readFloat()
-                    onInput(RemoteInput.Pointer(action, x, y, buttons, meta, horizontal, vertical))
+                    onInput(RemoteInput.Pointer(action, x, y, buttons, meta, actionButton, horizontal, vertical))
                 }
                 else -> throw IllegalStateException("Unknown control packet")
             }

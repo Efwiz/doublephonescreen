@@ -2,10 +2,8 @@ package com.efwiz.doublephonescreen
 
 import android.graphics.Color
 import android.os.Bundle
-import android.os.SystemClock
 import android.view.Gravity
 import android.view.InputDevice
-import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -24,6 +22,7 @@ import com.efwiz.doublephonescreen.network.NetworkAddress
 import com.efwiz.doublephonescreen.network.RemoteInput
 import com.efwiz.doublephonescreen.network.TcpDisplayServer
 import com.efwiz.doublephonescreen.stream.WebViewFrameCapturer
+import com.efwiz.doublephonescreen.ui.CursorOverlayView
 import com.efwiz.doublephonescreen.ui.MouseCaptureFrame
 import com.efwiz.doublephonescreen.ui.UiFactory
 import com.google.android.material.button.MaterialButton
@@ -42,9 +41,9 @@ class ServerActivity : AppCompatActivity() {
 
     private lateinit var browserViewport: MouseCaptureFrame
     private lateinit var webView: WebView
+    private lateinit var cursorOverlay: CursorOverlayView
     private lateinit var statusChip: Chip
     private lateinit var controlsPanel: MaterialCardView
-    private lateinit var menuButton: MaterialButton
     private lateinit var addressField: TextInputEditText
 
     private var displayServer: TcpDisplayServer? = null
@@ -55,6 +54,7 @@ class ServerActivity : AppCompatActivity() {
     private var serverHalfOffset = 0
     private var remoteHalfOffset = 0
     private var pointerCaptured = false
+    private var pointerCapturePending = false
     private var lastCursorRemote = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -94,9 +94,32 @@ class ServerActivity : AppCompatActivity() {
             loadUrl("https://www.google.com")
         }
         browserViewport.addView(webView)
-        browserViewport.capturedPointerHandler = { event -> handleCapturedPointer(event) }
+        browserViewport.capturedPointerHandler = ::handleCapturedPointer
+
+        cursorOverlay = CursorOverlayView(this)
+        browserViewport.pointerCaptureChanged = { captured ->
+            pointerCaptured = captured
+            pointerCapturePending = false
+            if (!captured) {
+                cursorOverlay.setCursor(false)
+                if (lastCursorRemote) {
+                    lastCursorRemote = false
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        displayServer?.sendCursor(false, 0f, 0f)
+                    }
+                }
+            }
+        }
+
         root.addView(
             browserViewport,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        root.addView(
+            cursorOverlay,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -128,7 +151,7 @@ class ServerActivity : AppCompatActivity() {
         })
         controlsPanel.visibility = View.GONE
 
-        menuButton = UiFactory.button(this, "Браузер").apply {
+        val menuButton = UiFactory.button(this, "Браузер").apply {
             minWidth = UiFactory.dp(this@ServerActivity, 92)
             setOnClickListener {
                 controlsPanel.visibility = if (controlsPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
@@ -248,6 +271,8 @@ class ServerActivity : AppCompatActivity() {
             while (isActive) {
                 val server = displayServer
                 if (server?.isConnected == true && halfHeight > 0) {
+                    // Capture on UI thread: local and remote slices come from the same
+                    // WebView layout and the same scroll position.
                     val frame = withContext(Dispatchers.Main.immediate) {
                         capturer.capture(webView, halfHeight, remoteHalfOffset)
                     }
@@ -260,16 +285,30 @@ class ServerActivity : AppCompatActivity() {
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         val isMouse = event.source and InputDevice.SOURCE_MOUSE == InputDevice.SOURCE_MOUSE
-        if (isMouse && event.action == MotionEvent.ACTION_HOVER_MOVE && !pointerCaptured && halfHeight > 0) {
-            val nearRemoteEdge = if (clientTop) {
-                event.y <= UiFactory.dp(this, 16).toFloat()
-            } else {
-                event.y >= halfHeight - UiFactory.dp(this, 16)
-            }
+        if (
+            isMouse &&
+            event.actionMasked == MotionEvent.ACTION_HOVER_MOVE &&
+            !pointerCaptured &&
+            !pointerCapturePending &&
+            halfHeight > 0
+        ) {
+            val edge = UiFactory.dp(this, 24).toFloat()
+            val nearRemoteEdge = if (clientTop) event.y <= edge else event.y >= halfHeight - edge
             if (nearRemoteEdge) {
-                virtualCursor.initialize(event.x, event.y, serverHalfOffset, browserViewport.width, halfHeight)
+                virtualCursor.initialize(
+                    event.x,
+                    event.y,
+                    serverHalfOffset,
+                    browserViewport.width,
+                    halfHeight
+                )
+                cursorOverlay.setCursor(true, event.x, event.y)
+                browserViewport.requestFocus()
+                pointerCapturePending = true
                 browserViewport.requestPointerCapture()
-                pointerCaptured = true
+                browserViewport.postDelayed({
+                    if (!browserViewport.hasPointerCapture()) pointerCapturePending = false
+                }, 250L)
                 return true
             }
         }
@@ -277,89 +316,85 @@ class ServerActivity : AppCompatActivity() {
     }
 
     private fun handleCapturedPointer(event: MotionEvent): Boolean {
-        if (halfHeight <= 0) return true
-        val route = virtualCursor.moveRelative(
-            event.getAxisValue(MotionEvent.AXIS_RELATIVE_X),
-            event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y),
-            browserViewport.width,
-            halfHeight,
-            clientTop,
-            serverHalfOffset
-        )
+        if (halfHeight <= 0 || !pointerCaptured) return true
 
-        val pointerAction = when (event.action) {
-            MotionEvent.ACTION_BUTTON_PRESS -> MotionEvent.ACTION_DOWN
-            MotionEvent.ACTION_BUTTON_RELEASE -> MotionEvent.ACTION_UP
-            else -> event.action
+        // In Android pointer-capture mode getX()/getY() are the relative deltas.
+        // AXIS_RELATIVE_X/Y are not populated consistently on the supported API range.
+        val route = if (event.actionMasked == MotionEvent.ACTION_MOVE) {
+            virtualCursor.moveRelative(
+                event.x,
+                event.y,
+                browserViewport.width,
+                halfHeight,
+                clientTop,
+                serverHalfOffset
+            )
+        } else {
+            // Button and wheel events must not move the virtual cursor.
+            virtualCursor.route(
+                browserViewport.width,
+                halfHeight,
+                clientTop,
+                serverHalfOffset
+            )
         }
 
+        val targetOffset: Int
+        val targetY: Float
         if (route.remote) {
+            targetOffset = remoteHalfOffset
+            targetY = route.normalizedY
+            cursorOverlay.setCursor(false)
             lastCursorRemote = true
-            displayServer?.let { server ->
-                lifecycleScope.launch {
-                    server.sendCursor(true, route.normalizedX, route.normalizedY)
+            lifecycleScope.launch(Dispatchers.IO) {
+                displayServer?.sendCursor(true, route.normalizedX, route.normalizedY)
+            }
+        } else {
+            targetOffset = serverHalfOffset
+            targetY = (route.y / halfHeight.coerceAtLeast(1)).coerceIn(0f, 1f)
+            if (lastCursorRemote) {
+                lastCursorRemote = false
+                lifecycleScope.launch(Dispatchers.IO) {
+                    displayServer?.sendCursor(false, 0f, 0f)
                 }
             }
-            RemoteInputDispatcher.dispatch(
-                RemoteInput.Pointer(
-                    pointerAction,
-                    route.normalizedX,
-                    route.normalizedY,
-                    event.buttonState,
-                    event.metaState,
-                    event.getAxisValue(MotionEvent.AXIS_HSCROLL),
-                    event.getAxisValue(MotionEvent.AXIS_VSCROLL)
-                ),
-                webView,
-                remoteHalfOffset,
-                halfHeight
-            )
-            return true
+            cursorOverlay.setCursor(true, route.x, route.y)
         }
 
-        if (lastCursorRemote) {
-            lastCursorRemote = false
-            lifecycleScope.launch { displayServer?.sendCursor(false, 0f, 0f) }
-        }
+        RemoteInputDispatcher.dispatch(
+            RemoteInput.Pointer(
+                action = event.actionMasked,
+                x = route.normalizedX,
+                y = targetY,
+                buttonState = event.buttonState,
+                metaState = event.metaState,
+                actionButton = if (
+                    event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS ||
+                    event.actionMasked == MotionEvent.ACTION_BUTTON_RELEASE
+                ) event.actionButton else 0,
+                horizontalScroll = event.getAxisValue(MotionEvent.AXIS_HSCROLL),
+                verticalScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+            ),
+            webView,
+            targetOffset,
+            halfHeight
+        )
 
-        val threshold = UiFactory.dp(this, 28).toFloat()
-        val safelyInsideLocal = if (clientTop) {
-            route.y > threshold
-        } else {
-            route.y < halfHeight - threshold
-        }
-        if (safelyInsideLocal) {
-            pointerCaptured = false
-            browserViewport.releasePointerCapture()
-        }
-        dispatchLocalPointer(event, route.x, route.y)
+        // Keep relative pointer capture active across both halves. The custom
+        // overlay cursor remains visible locally; the client draws it remotely.
         return true
     }
 
-    private fun dispatchLocalPointer(source: MotionEvent, x: Float, localY: Float) {
-        val now = SystemClock.uptimeMillis()
-        val properties = MotionEvent.PointerProperties().apply {
-            id = 0
-            toolType = MotionEvent.TOOL_TYPE_MOUSE
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (
+            pointerCaptured &&
+            event.action == android.view.KeyEvent.ACTION_DOWN &&
+            event.keyCode == android.view.KeyEvent.KEYCODE_ESCAPE
+        ) {
+            browserViewport.releasePointerCapture()
+            return true
         }
-        val coordinates = MotionEvent.PointerCoords().apply {
-            this.x = x
-            this.y = localY + serverHalfOffset
-            pressure = 1f
-            size = 1f
-            setAxisValue(MotionEvent.AXIS_HSCROLL, source.getAxisValue(MotionEvent.AXIS_HSCROLL))
-            setAxisValue(MotionEvent.AXIS_VSCROLL, source.getAxisValue(MotionEvent.AXIS_VSCROLL))
-        }
-        val event = MotionEvent.obtain(
-            now, now, source.action, 1, arrayOf(properties), arrayOf(coordinates),
-            source.metaState, source.buttonState, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0
-        )
-        if (source.action == MotionEvent.ACTION_SCROLL || source.action == MotionEvent.ACTION_HOVER_MOVE) {
-            webView.dispatchGenericMotionEvent(event)
-        } else {
-            webView.dispatchTouchEvent(event)
-        }
-        event.recycle()
+        return super.dispatchKeyEvent(event)
     }
 
     private fun enableImmersive() {
@@ -375,6 +410,9 @@ class ServerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (::browserViewport.isInitialized && browserViewport.hasPointerCapture()) {
+            browserViewport.releasePointerCapture()
+        }
         displayServer?.close()
         if (::webView.isInitialized) {
             webView.stopLoading()

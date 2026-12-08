@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 
@@ -50,7 +51,7 @@ class StreamView(context: Context) : View(context) {
         super.onDraw(canvas)
         canvas.drawColor(Color.BLACK)
         frame?.takeUnless { it.isRecycled }?.let {
-            // FIT_XY is intentional: the remote panel must meet the local panel edge-to-edge.
+            // Both displays show slices of one WebView; FIT_XY keeps the seam aligned.
             canvas.drawBitmap(it, null, RectF(0f, 0f, width.toFloat(), height.toFloat()), imagePaint)
         }
 
@@ -73,9 +74,20 @@ class StreamView(context: Context) : View(context) {
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.source and InputDevice.SOURCE_MOUSE == InputDevice.SOURCE_MOUSE) {
+            onPointer?.invoke(event)
+            return true
+        }
+
+        // This build intentionally forwards one-finger scroll gestures. Extra
+        // pointer transitions are ignored rather than corrupting the active drag.
+        if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN ||
+            event.actionMasked == MotionEvent.ACTION_POINTER_UP
+        ) return true
+
         if (width > 0 && height > 0) {
             onTouch?.invoke(
-                event.action,
+                event.actionMasked,
                 (event.x / width).coerceIn(0f, 1f),
                 (event.y / height).coerceIn(0f, 1f),
                 event.metaState
@@ -85,7 +97,7 @@ class StreamView(context: Context) : View(context) {
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
-        if (event.source and android.view.InputDevice.SOURCE_MOUSE == android.view.InputDevice.SOURCE_MOUSE) {
+        if (event.source and InputDevice.SOURCE_MOUSE == InputDevice.SOURCE_MOUSE) {
             onPointer?.invoke(event)
             return true
         }

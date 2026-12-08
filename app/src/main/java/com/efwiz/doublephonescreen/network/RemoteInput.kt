@@ -14,6 +14,7 @@ sealed class RemoteInput {
         val y: Float,
         val buttonState: Int = 0,
         val metaState: Int = 0,
+        val actionButton: Int = 0,
         val horizontalScroll: Float = 0f,
         val verticalScroll: Float = 0f
     ) : RemoteInput()
