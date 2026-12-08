@@ -76,8 +76,8 @@ class MainActivity : AppCompatActivity() {
             isCheckable = true
             isAllCaps = false
         }
-        positionGroup.addView(bottom, MaterialButtonToggleGroup.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        positionGroup.addView(top, MaterialButtonToggleGroup.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        positionGroup.addView(bottom, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        positionGroup.addView(top, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         positionGroup.check(if (clientTop) topId else bottomId)
         positionGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (isChecked) {
